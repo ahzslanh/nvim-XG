@@ -425,13 +425,29 @@ local function submit()
     if not valid_buf(state.out_buf) then
       return
     end
-    local text = res.stdout or ""
-    if res.code ~= 0 and vim.trim(text) == "" then
-      text = res.stderr or ("provider exited " .. tostring(res.code))
+    local stdout = vim.trim(res.stdout or "")
+    local stderr = vim.trim(res.stderr or "")
+    local text
+    if res.code ~= 0 or (stderr ~= "" and stdout == "") then
+      local detail = stderr ~= "" and stderr
+        or (stdout ~= "" and stdout)
+        or (res.code == 127 and "provider command not found (is it installed?)")
+        or ("provider exited with code " .. tostring(res.code))
+      if not detail:lower():find("error", 1, true) then
+        detail = "Prompt Error: " .. detail
+      end
+      text = detail
+    elseif stdout == "" then
+      text = "(no response)\n\n"
+        .. "nvim-XG only sees the current buffer/file and selection for this request. "
+        .. "It has no access to earlier chat sessions, so asking it to recall a previous "
+        .. "conversation returns nothing. Try rephrasing or put the needed context in the file."
+    else
+      text = stdout
     end
     text = text:gsub("\r", "")
-    local lines = vim.split(vim.trim(text), "\n", { plain = true })
-    if #lines == 0 then
+    local lines = vim.split(text, "\n", { plain = true })
+    if #lines == 0 or (#lines == 1 and lines[1] == "") then
       lines = { "(no response)" }
     end
     append_out(lines)

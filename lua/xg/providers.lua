@@ -56,7 +56,7 @@ M.register("openai", {
     local key = (pc.api_key and pc.api_key ~= "") and pc.api_key or os.getenv("OPENAI_API_KEY")
     if not key or key == "" then
       vim.schedule(function()
-        on_done({ code = 1, stderr = "OpenAI API key not set. Run :XG config" })
+        on_done({ code = 1, stderr = "API Error: no OpenAI API key. Run :XG config" })
       end)
       return
     end
@@ -77,15 +77,20 @@ M.register("openai", {
     }, { text = true }, function(res)
       vim.schedule(function()
         if res.code ~= 0 then
-          on_done(res)
+          local msg = (res.stderr and vim.trim(res.stderr) ~= "") and vim.trim(res.stderr)
+            or ("curl exited " .. tostring(res.code))
+          on_done({ code = res.code, stderr = "API Error: " .. msg })
           return
         end
         local ok, data = pcall(vim.json.decode, res.stdout or "")
         if ok and type(data) == "table" and data.choices and data.choices[1] then
-          local content = data.choices[1].message and data.choices[1].message.content or ""
+          local content = (data.choices[1].message and data.choices[1].message.content) or ""
           on_done({ code = 0, stdout = content })
+        elseif ok and type(data) == "table" and data.error then
+          local em = (type(data.error) == "table" and data.error.message) or tostring(data.error)
+          on_done({ code = 1, stderr = "API Error: " .. em })
         else
-          on_done({ code = 1, stderr = "Bad response: " .. tostring(res.stdout) })
+          on_done({ code = 1, stderr = "API Error: unexpected response: " .. tostring(res.stdout) })
         end
       end)
     end)

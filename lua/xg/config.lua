@@ -159,6 +159,7 @@ function M.open_float()
   vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].filetype = "jsonc"
   vim.bo[buf].swapfile = false
+  vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].modified = false
 
   local width = math.min(math.max(60, math.floor(vim.o.columns * 0.6)), vim.o.columns - 4)
@@ -171,30 +172,46 @@ function M.open_float()
     col = math.max(1, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
     border = "rounded",
-    title = " XG config · provider: " .. tostring((M.current or {}).provider or "?") .. " ",
+    title = " XG config · " .. tostring((M.current or {}).provider or "?") .. " · s save · c cancel ",
     title_pos = "center",
   })
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
 
+  local function close_float()
+    pcall(vim.api.nvim_win_close, win, true)
+  end
+
+  local function write_config()
+    local body = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    vim.fn.writefile(body, path)
+    pcall(vim.fn.setfperm, path, "rw-------")
+    vim.bo[buf].modified = false
+    local parsed = M.load(M._opts)
+    vim.notify(
+      "nvim-XG: config saved (provider: " .. tostring(parsed.provider) .. ")",
+      vim.log.levels.INFO
+    )
+  end
+
+  local function cancel()
+    vim.bo[buf].modified = false
+    close_float()
+  end
+
   vim.api.nvim_create_autocmd("BufWriteCmd", {
     buffer = buf,
-    callback = function()
-      local body = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-      vim.fn.writefile(body, path)
-      pcall(vim.fn.setfperm, path, "rw-------")
-      vim.bo[buf].modified = false
-      local parsed = M.load(M._opts)
-      vim.notify(
-        "nvim-XG: config saved (provider: " .. tostring(parsed.provider) .. ")",
-        vim.log.levels.INFO
-      )
-    end,
+    callback = write_config,
   })
 
-  vim.keymap.set("n", "q", function()
-    vim.api.nvim_win_close(win, true)
-  end, { buffer = buf, nowait = true })
+  vim.keymap.set("n", "s", function()
+    write_config()
+    close_float()
+  end, { buffer = buf, nowait = true, desc = "Save config and reload" })
+
+  vim.keymap.set("n", "c", cancel, { buffer = buf, nowait = true, desc = "Cancel config changes" })
+  vim.keymap.set("n", "q", cancel, { buffer = buf, nowait = true, desc = "Cancel config changes" })
+  vim.keymap.set("n", "<Esc>", cancel, { buffer = buf, nowait = true, desc = "Cancel config changes" })
 end
 
 return M
