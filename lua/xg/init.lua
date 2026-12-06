@@ -1,5 +1,8 @@
 local M = {}
 
+local config = require("xg.config")
+local providers = require("xg.providers")
+
 local state = {
   out_buf = nil,
   out_win = nil,
@@ -283,7 +286,7 @@ local function render_input()
     })
   end
   if text == "" then
-    local hint = "ask anything...  (/e edit · /q ask · /c close)"
+    local hint = "ask anything...  (/e edit · /q ask · /c close · /config)"
     if state.mode == "e" then
       hint = "edit prompt...  (/q ask · /c close)"
     end
@@ -332,33 +335,6 @@ local function build_question_prompt(user_prompt)
   }, "\n")
 end
 
-local function run_xgcode(prompt, cwd, agent, on_done)
-  local cmd = {
-    "xgcode",
-    "run",
-    "--dir",
-    cwd,
-    "--format",
-    "default",
-    "--model",
-    "ollama-pc/DeepSeek-V4-Pro-9B",
-    "--variant",
-    "no-thinking",
-  }
-  if agent then
-    table.insert(cmd, "--agent")
-    table.insert(cmd, agent)
-  end
-  table.insert(cmd, "--")
-  table.insert(cmd, prompt)
-  state.job = vim.system(cmd, { text = true, cwd = cwd }, function(res)
-    state.job = nil
-    vim.schedule(function()
-      on_done(res)
-    end)
-  end)
-end
-
 local function submit()
   if state.busy then
     notify("XG is working...", vim.log.levels.WARN)
@@ -369,6 +345,11 @@ local function submit()
     return
   end
 
+  if prompt == "/config" then
+    close()
+    config.open_float()
+    return
+  end
   if prompt == "/c" then
     close()
     return
@@ -387,9 +368,14 @@ local function submit()
   end
 
   if state.mode == "e" then
+    local cfg = config.current or config.load()
+    local provider = providers.get(cfg.provider)
+    if not provider or not provider.edit then
+      notify("Provider '" .. tostring(cfg.provider) .. "' does not support edit mode", vim.log.levels.ERROR)
+      return
+    end
     local t = state.target
     local edit_prompt = build_edit_prompt(prompt)
-    local cwd = (t and t.cwd) or vim.fn.getcwd()
     close()
     if t and valid_buf(t.buf) then
       vim.api.nvim_buf_call(t.buf, function()
@@ -397,22 +383,7 @@ local function submit()
       end)
     end
     notify("Editing " .. vim.fn.fnamemodify((t and t.path) or "buffer", ":t"))
-    vim.system({
-      "xgcode",
-      "run",
-      "--dir",
-      cwd,
-      "--agent",
-      "build",
-      "--format",
-      "default",
-      "--model",
-      "ollama-pc/DeepSeek-V4-Pro-9B",
-      "--variant",
-      "no-thinking",
-      "--",
-      edit_prompt,
-    }, { text = true, cwd = cwd }, function(res)
+    provider.edit(edit_prompt, t, cfg, function(res)
       vim.schedule(function()
         if t and valid_buf(t.buf) then
           vim.api.nvim_buf_call(t.buf, function()
@@ -433,6 +404,13 @@ local function submit()
     return
   end
 
+  local cfg = config.current or config.load()
+  local provider = providers.get(cfg.provider)
+  if not provider or not provider.run then
+    notify("Unknown provider '" .. tostring(cfg.provider) .. "' (run :XG config)", vim.log.levels.ERROR)
+    return
+  end
+
   state.busy = true
   append_out({ "› " .. prompt }, "XGUser")
   append_out({ "" })
@@ -440,9 +418,8 @@ local function submit()
   render_input()
   start_thinking()
 
-  local cwd = (state.target and state.target.cwd) or vim.fn.getcwd()
   local q_prompt = build_question_prompt(prompt)
-  run_xgcode(q_prompt, cwd, nil, function(res)
+  provider.run(q_prompt, state.target, cfg, function(res)
     state.busy = false
     stop_thinking()
     if not valid_buf(state.out_buf) then
@@ -450,7 +427,7 @@ local function submit()
     end
     local text = res.stdout or ""
     if res.code ~= 0 and vim.trim(text) == "" then
-      text = res.stderr or ("xgcode exited " .. tostring(res.code))
+      text = res.stderr or ("provider exited " .. tostring(res.code))
     end
     text = text:gsub("\r", "")
     local lines = vim.split(vim.trim(text), "\n", { plain = true })
@@ -591,19 +568,18 @@ function M.open()
   vim.cmd("startinsert")
 end
 
-function M.open_mini()
-  local path = vim.api.nvim_buf_get_name(0)
-  local dir = (path ~= "" and project_dir(path)) or vim.fn.getcwd()
-  vim.cmd("split")
-  vim.cmd("lcd " .. vim.fn.fnameescape(dir))
-  vim.cmd("terminal xgcode --mini")
-  vim.cmd("startinsert")
+function M.setup(opts)
+  config.current = config.load(opts or {})
+  vim.api.nvim_create_user_command("XG", function(args)
+    if args.args == "config" then
+      config.open_float()
+      return
+    end
+    M.open()
+  end, { nargs = "?", desc = "Open XG prompt (:XG config to edit config)" })
 end
 
-function M.setup()
-  vim.api.nvim_create_user_command("XG", function()
-    M.open()
-  end, { desc = "Open XG prompt" })
-end
+M.register_provider = providers.register
+M.context = capture_target
 
 return M
